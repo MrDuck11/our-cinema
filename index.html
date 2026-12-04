@@ -51,13 +51,14 @@
             display: flex;
             padding: 8px 12px;
             background: #16161e;
-            gap: 8px;
+            gap: 6px;
             border-bottom: 1px solid #232330;
             flex-shrink: 0;
         }
 
         input[type="text"] {
             flex: 1;
+            min-width: 0;
             padding: 8px 12px;
             border-radius: 20px;
             border: 1px solid #2e2e3d;
@@ -68,7 +69,7 @@
         }
 
         button.btn-main {
-            padding: 6px 14px;
+            padding: 6px 12px;
             border: none;
             border-radius: 20px;
             background: linear-gradient(135deg, #ff4757, #ff6b81);
@@ -78,6 +79,17 @@
             font-size: 12px;
             flex-shrink: 0;
             box-shadow: 0 2px 8px rgba(255, 71, 87, 0.3);
+        }
+
+        button.btn-sync {
+            padding: 6px 10px;
+            border: 1px solid #2e2e3d;
+            border-radius: 20px;
+            background: #232330;
+            color: #fff;
+            font-size: 12px;
+            cursor: pointer;
+            flex-shrink: 0;
         }
 
         .video-wrapper {
@@ -141,8 +153,9 @@
             align-self: center;
             background: #232330;
             color: #b5b5c7;
-            font-size: 12px;
+            font-size: 11px;
             border-radius: 10px;
+            text-align: center;
         }
 
         .reactions-bar {
@@ -250,7 +263,10 @@
     <div id="app-container">
         <header>
             <h1>Наш Кинотеатр 💖</h1>
-            <button class="btn-main" id="mic-btn" onclick="toggleVoice()">🎙 Голос</button>
+            <div style="display:flex; gap:6px;">
+                <button class="btn-sync" onclick="manualSync()" title="Подтянуть время видео">🔄 Синхр</button>
+                <button class="btn-main" id="mic-btn" onclick="toggleVoice()">🎙 Голос</button>
+            </div>
         </header>
 
         <div class="url-box">
@@ -323,7 +339,7 @@
             socket.emit('join-room', roomId);
             if (wasDisconnected) {
                 wasDisconnected = false;
-                appendSystemNote('Связь с комнатой восстановлена');
+                appendSystemNote('Связь восстановлена');
             }
         });
 
@@ -332,8 +348,9 @@
         });
 
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && !socket.connected) {
-                socket.connect();
+            if (!document.hidden) {
+                if (!socket.connected) socket.connect();
+                else socket.emit('request-sync');
             }
         });
 
@@ -346,32 +363,38 @@
         let ytPlayer = null;
         let isApiReady = false;
         let isRemoteAction = false;
+        let currentSourceType = null;
+        let pendingSyncData = null;
 
         function onYouTubeIframeAPIReady() {
             isApiReady = true;
             ytPlayer = new YT.Player('yt-player', {
                 height: '100%',
                 width: '100%',
-                playerVars: { 'playsinline': 1, 'controls': 1 },
-                events: { 'onStateChange': onPlayerStateChange }
+                playerVars: { 'playsinline': 1, 'controls': 1, 'rel': 0 },
+                events: {
+                    'onStateChange': onPlayerStateChange,
+                    'onReady': () => {
+                        if (pendingSyncData) {
+                            applySyncState(pendingSyncData);
+                            pendingSyncData = null;
+                        }
+                    }
+                }
             });
         }
 
         function extractYTId(url) {
-            const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
+            const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=|shorts\/)([^#\&\?]*).*/;
             const match = url.match(regExp);
             return (match && match[2].length === 11) ? match[2] : null;
         }
 
         function extractRutubeEmbedUrl(url) {
             const embedMatch = url.match(/rutube\.ru\/play\/embed\/([a-zA-Z0-9]+)/);
-            if (embedMatch) {
-                return `https://rutube.ru/play/embed/${embedMatch[1]}`;
-            }
+            if (embedMatch) return `https://rutube.ru/play/embed/${embedMatch[1]}`;
             const videoMatch = url.match(/rutube\.ru\/video\/([a-zA-Z0-9]+)/);
-            if (videoMatch) {
-                return `https://rutube.ru/play/embed/${videoMatch[1]}`;
-            }
+            if (videoMatch) return `https://rutube.ru/play/embed/${videoMatch[1]}`;
             return null;
         }
 
@@ -380,11 +403,13 @@
             document.getElementById('rutube-player').style.display = 'none';
             const htmlPlayer = document.getElementById('html-player');
             htmlPlayer.style.display = 'none';
+            isRemoteAction = true;
             htmlPlayer.pause();
             if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
                 ytPlayer.pauseVideo();
             }
             document.getElementById('rutube-player').src = '';
+            setTimeout(() => { isRemoteAction = false; }, 400);
         }
 
         function loadUrl() {
@@ -396,6 +421,7 @@
                 socket.emit('change-source', { type: 'yt', id: ytId });
             } else if (rutubeEmbed) {
                 socket.emit('change-source', { type: 'rutube', src: rutubeEmbed });
+                appendSystemNote('RuTube открыт (паузу/перемотку в RuTube нужно нажимать вручную)');
             } else if (url) {
                 socket.emit('change-source', { type: 'url', src: url });
             }
@@ -405,10 +431,22 @@
             const file = e.target.files[0];
             if (file) {
                 const fileURL = URL.createObjectURL(file);
-                socket.emit('change-source', { type: 'local', src: fileURL });
+                hideAllPlayers();
+                currentSourceType = 'local';
+                const htmlPlayer = document.getElementById('html-player');
+                htmlPlayer.style.display = 'block';
+                htmlPlayer.src = fileURL;
+                htmlPlayer.play();
+                appendSystemNote('Локальный файл открыт только на твоём устройстве');
             }
         }
 
+        function manualSync() {
+            socket.emit('request-sync');
+            appendSystemNote('Запрашиваем синхронизацию...');
+        }
+
+        // События YouTube плеера
         function onPlayerStateChange(event) {
             if (isRemoteAction || !ytPlayer || typeof ytPlayer.getCurrentTime !== 'function') return;
             const time = ytPlayer.getCurrentTime();
@@ -419,20 +457,45 @@
             }
         }
 
-        socket.on('video-action', (data) => {
-            if (!ytPlayer || typeof ytPlayer.seekTo !== 'function') return;
-            isRemoteAction = true;
-            const currentTime = ytPlayer.getCurrentTime();
-            if (Math.abs(currentTime - data.time) > 1.0) {
-                ytPlayer.seekTo(data.time, true);
-            }
-            if (data.type === 'play') ytPlayer.playVideo();
-            else if (data.type === 'pause') ytPlayer.pauseVideo();
-            setTimeout(() => { isRemoteAction = false; }, 500);
+        // События HTML5 (.mp4) плеера
+        const htmlPlayerEl = document.getElementById('html-player');
+        htmlPlayerEl.addEventListener('play', () => {
+            if (isRemoteAction || currentSourceType !== 'url') return;
+            socket.emit('video-action', { type: 'play', time: htmlPlayerEl.currentTime });
+        });
+        htmlPlayerEl.addEventListener('pause', () => {
+            if (isRemoteAction || currentSourceType !== 'url') return;
+            socket.emit('video-action', { type: 'pause', time: htmlPlayerEl.currentTime });
+        });
+        htmlPlayerEl.addEventListener('seeked', () => {
+            if (isRemoteAction || currentSourceType !== 'url') return;
+            socket.emit('video-action', { type: htmlPlayerEl.paused ? 'pause' : 'play', time: htmlPlayerEl.currentTime });
         });
 
-        socket.on('change-source', (data) => {
+        socket.on('video-action', (data) => {
+            isRemoteAction = true;
+
+            if (currentSourceType === 'yt' && ytPlayer && typeof ytPlayer.seekTo === 'function') {
+                const currentTime = ytPlayer.getCurrentTime();
+                if (Math.abs(currentTime - data.time) > 1.2) {
+                    ytPlayer.seekTo(data.time, true);
+                }
+                if (data.type === 'play') ytPlayer.playVideo();
+                else if (data.type === 'pause') ytPlayer.pauseVideo();
+            } else if (currentSourceType === 'url') {
+                if (Math.abs(htmlPlayerEl.currentTime - data.time) > 1.2) {
+                    htmlPlayerEl.currentTime = data.time;
+                }
+                if (data.type === 'play') htmlPlayerEl.play().catch(() => {});
+                else if (data.type === 'pause') htmlPlayerEl.pause();
+            }
+
+            setTimeout(() => { isRemoteAction = false; }, 600);
+        });
+
+        function applySource(data) {
             hideAllPlayers();
+            currentSourceType = data.type;
             if (data.type === 'yt') {
                 document.getElementById('yt-player').style.display = 'block';
                 if (isApiReady && ytPlayer && ytPlayer.loadVideoById) {
@@ -442,12 +505,44 @@
                 const rtPlayer = document.getElementById('rutube-player');
                 rtPlayer.style.display = 'block';
                 rtPlayer.src = data.src;
-            } else if (data.type === 'local' || data.type === 'url') {
-                const htmlPlayer = document.getElementById('html-player');
-                htmlPlayer.style.display = 'block';
-                htmlPlayer.src = data.src;
-                htmlPlayer.play();
+            } else if (data.type === 'url') {
+                htmlPlayerEl.style.display = 'block';
+                htmlPlayerEl.src = data.src;
+                htmlPlayerEl.play().catch(() => {});
             }
+        }
+
+        socket.on('change-source', (data) => {
+            applySource(data);
+        });
+
+        function applySyncState(state) {
+            if (!state || !state.source) return;
+            isRemoteAction = true;
+            if (currentSourceType !== state.source.type ||
+                (state.source.type === 'yt' && ytPlayer && ytPlayer.getVideoData && ytPlayer.getVideoData().video_id !== state.source.id)) {
+                applySource(state.source);
+            }
+            setTimeout(() => {
+                if (state.source.type === 'yt' && ytPlayer && ytPlayer.seekTo) {
+                    ytPlayer.seekTo(state.time, true);
+                    if (state.isPlaying) ytPlayer.playVideo();
+                    else ytPlayer.pauseVideo();
+                } else if (state.source.type === 'url') {
+                    htmlPlayerEl.currentTime = state.time;
+                    if (state.isPlaying) htmlPlayerEl.play().catch(() => {});
+                    else htmlPlayerEl.pause();
+                }
+                setTimeout(() => { isRemoteAction = false; }, 600);
+            }, 800);
+        }
+
+        socket.on('sync-state', (state) => {
+            if (!isApiReady && state.source && state.source.type === 'yt') {
+                pendingSyncData = state;
+                return;
+            }
+            applySyncState(state);
         });
 
         function getSavedEmojis() {
@@ -516,7 +611,7 @@
 
             if (!socket.connected) {
                 socket.connect();
-                appendSystemNote('Нет связи с сервером — переподключаем, попробуй отправить через пару секунд');
+                appendSystemNote('Нет связи — переподключаем...');
                 return;
             }
 
