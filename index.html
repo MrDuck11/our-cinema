@@ -16,7 +16,6 @@
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; 
         }
 
-        /* Жестко фиксируем интерфейс на экране телефона, запрещая мобильному браузеру дергать общую высоту */
         #app-container {
             display: flex;
             flex-direction: column;
@@ -81,7 +80,6 @@
             box-shadow: 0 2px 8px rgba(255, 71, 87, 0.3);
         }
 
-        /* Видео теперь имеет абсолютную статичную высоту и не сжимается клавиатурой */
         .video-wrapper {
             width: 100%;
             background: #000;
@@ -89,7 +87,7 @@
             display: flex;
             justify-content: center;
             align-items: center;
-            height: 220px; /* Фиксированная высота плеера, одинаковая на всех телефонах */
+            height: 220px;
             flex-shrink: 0;
             border-bottom: 1px solid #232330;
         }
@@ -196,7 +194,6 @@
             100% { opacity: 0; transform: translateY(-150px) scale(1.5); }
         }
 
-        /* Модальное окно настроек эмодзи */
         .modal {
             display: none;
             position: fixed;
@@ -249,7 +246,7 @@
         </header>
 
         <div class="url-box">
-            <input type="text" id="video-url" placeholder="Ссылка на YouTube или .mp4..." autocomplete="off" autocorrect="off" spellcheck="false">
+            <input type="text" id="video-url" placeholder="YouTube, RuTube или .mp4..." autocomplete="off" autocorrect="off" spellcheck="false">
             <button class="btn-main" onclick="loadUrl()">▶ См</button>
             <label style="background:#232330; padding:6px 10px; border-radius:20px; font-size:12px; cursor:pointer; display:flex; align-items:center;">
                 📁
@@ -257,9 +254,9 @@
             </label>
         </div>
 
-        <!-- Видео теперь закреплено сверху и имеет неизменяемую высоту -->
         <div class="video-wrapper">
             <div id="yt-player"></div>
+            <iframe id="rutube-player" allow="clipboard-write; autoplay" webkitAllowFullScreen mozallowfullscreen allowFullScreen style="display:none;"></iframe>
             <video id="html-player" controls playsinline webkit-playsinline style="display:none;"></video>
         </div>
 
@@ -319,11 +316,39 @@
             return (match && match[2].length === 11) ? match[2] : null;
         }
 
+        function extractRutubeEmbedUrl(url) {
+            const embedMatch = url.match(/rutube\.ru\/play\/embed\/([a-zA-Z0-9]+)/);
+            if (embedMatch) {
+                return `https://rutube.ru/play/embed/${embedMatch[1]}`;
+            }
+            const videoMatch = url.match(/rutube\.ru\/video\/([a-zA-Z0-9]+)/);
+            if (videoMatch) {
+                return `https://rutube.ru/play/embed/${videoMatch[1]}`;
+            }
+            return null;
+        }
+
+        function hideAllPlayers() {
+            document.getElementById('yt-player').style.display = 'none';
+            document.getElementById('rutube-player').style.display = 'none';
+            const htmlPlayer = document.getElementById('html-player');
+            htmlPlayer.style.display = 'none';
+            htmlPlayer.pause();
+            if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
+                ytPlayer.pauseVideo();
+            }
+            document.getElementById('rutube-player').src = '';
+        }
+
         function loadUrl() {
             const url = document.getElementById('video-url').value.trim();
             const ytId = extractYTId(url);
+            const rutubeEmbed = extractRutubeEmbedUrl(url);
+
             if (ytId) {
                 socket.emit('change-source', { type: 'yt', id: ytId });
+            } else if (rutubeEmbed) {
+                socket.emit('change-source', { type: 'rutube', src: rutubeEmbed });
             } else if (url) {
                 socket.emit('change-source', { type: 'url', src: url });
             }
@@ -360,14 +385,17 @@
         });
 
         socket.on('change-source', (data) => {
+            hideAllPlayers();
             if (data.type === 'yt') {
-                document.getElementById('html-player').style.display = 'none';
                 document.getElementById('yt-player').style.display = 'block';
                 if (isApiReady && ytPlayer && ytPlayer.loadVideoById) {
                     ytPlayer.loadVideoById(data.id);
                 }
+            } else if (data.type === 'rutube') {
+                const rtPlayer = document.getElementById('rutube-player');
+                rtPlayer.style.display = 'block';
+                rtPlayer.src = data.src;
             } else if (data.type === 'local' || data.type === 'url') {
-                document.getElementById('yt-player').style.display = 'none';
                 const htmlPlayer = document.getElementById('html-player');
                 htmlPlayer.style.display = 'block';
                 htmlPlayer.src = data.src;
@@ -514,7 +542,7 @@
         });
 
         socket.on('voice-answer', async (answer) => {
-            if (peerConnection) { await peerConnection.setRootDescription(new RTCSessionDescription(answer)); }
+            if (peerConnection) { await peerConnection.setRemoteDescription(new RTCSessionDescription(answer)); }
         });
 
         socket.on('voice-candidate', async (candidate) => {
