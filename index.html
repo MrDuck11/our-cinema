@@ -137,6 +137,14 @@
             border-bottom-right-radius: 4px;
         }
 
+        .message.sys-msg {
+            align-self: center;
+            background: #232330;
+            color: #b5b5c7;
+            font-size: 12px;
+            border-radius: 10px;
+        }
+
         .reactions-bar {
             display: flex;
             justify-content: space-around;
@@ -292,9 +300,48 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script>
-        const socket = io();
+        const socket = io({
+            reconnection: true,
+            reconnectionAttempts: Infinity,
+            reconnectionDelay: 1000,
+            reconnectionDelayMax: 4000
+        });
         const roomId = "our-private-cinema";
-        socket.emit('join-room', roomId);
+
+        function appendSystemNote(text) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'message sys-msg';
+            msgDiv.textContent = text;
+            const msgContainer = document.getElementById('messages');
+            msgContainer.appendChild(msgDiv);
+            msgContainer.scrollTop = msgContainer.scrollHeight;
+        }
+
+        let wasDisconnected = false;
+
+        socket.on('connect', () => {
+            socket.emit('join-room', roomId);
+            if (wasDisconnected) {
+                wasDisconnected = false;
+                appendSystemNote('Связь с комнатой восстановлена');
+            }
+        });
+
+        socket.on('disconnect', () => {
+            wasDisconnected = true;
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && !socket.connected) {
+                socket.connect();
+            }
+        });
+
+        setInterval(() => {
+            if (socket.connected) {
+                socket.emit('ping-keepalive');
+            }
+        }, 25000);
 
         let ytPlayer = null;
         let isApiReady = false;
@@ -464,15 +511,26 @@
         function sendMessage(e) {
             e.preventDefault();
             const input = document.getElementById('msg-input');
-            if (input.value.trim()) {
-                socket.emit('chat-message', { text: input.value, id: socket.id });
-                input.value = '';
-                const msgContainer = document.getElementById('messages');
-                msgContainer.scrollTop = msgContainer.scrollHeight;
+            const text = input.value.trim();
+            if (!text) return;
+
+            if (!socket.connected) {
+                socket.connect();
+                appendSystemNote('Нет связи с сервером — переподключаем, попробуй отправить через пару секунд');
+                return;
             }
+
+            socket.emit('chat-message', { text, id: socket.id });
+            input.value = '';
+            const msgContainer = document.getElementById('messages');
+            msgContainer.scrollTop = msgContainer.scrollHeight;
         }
 
         function sendReaction(emoji) {
+            if (!socket.connected) {
+                socket.connect();
+                return;
+            }
             socket.emit('chat-message', { text: emoji, id: socket.id, isReaction: true });
             spawnHeart(emoji);
         }
