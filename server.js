@@ -6,51 +6,91 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
     cors: { origin: "*" },
-    pingTimeout: 60000,   // Ждём до 60 сек перед разрывом при плохом интернете
-    pingInterval: 25000   // Проверяем связь каждые 25 сек
+    pingTimeout: 60000,
+    pingInterval: 25000
 });
 
-// Раздаем статические файлы из корня папки
 app.use(express.static(__dirname));
 
+// Храним состояние комнаты в памяти сервера
+const roomState = {
+    source: null,      // { type: 'yt', id: '...' }
+    isPlaying: false,
+    currentTime: 0,
+    lastUpdate: Date.now()
+};
+
 io.on('connection', (socket) => {
-    let currentRoom = "our-private-cinema";
+    const roomId = "our-private-cinema";
+    socket.join(roomId);
 
-    socket.on('join-room', (roomId) => {
-        currentRoom = roomId;
-        socket.join(roomId);
-    });
+    // Сразу отправляем новому/переподключившемуся пользователю текущее видео и время
+    if (roomState.source) {
+        let estimatedTime = roomState.currentTime;
+        if (roomState.isPlaying) {
+            estimatedTime += (Date.now() - roomState.lastUpdate) / 1000;
+        }
+        socket.emit('sync-state', {
+            source: roomState.source,
+            isPlaying: roomState.isPlaying,
+            time: estimatedTime
+        });
+    }
 
-    socket.on('video-action', (data) => {
-        socket.to(currentRoom).emit('video-action', data);
+    socket.on('join-room', (rId) => {
+        socket.join(rId || roomId);
     });
 
     socket.on('change-source', (source) => {
-        io.to(currentRoom).emit('change-source', source);
+        roomState.source = source;
+        roomState.isPlaying = true;
+        roomState.currentTime = 0;
+        roomState.lastUpdate = Date.now();
+        io.to(roomId).emit('change-source', source);
+    });
+
+    socket.on('video-action', (data) => {
+        roomState.isPlaying = (data.type === 'play');
+        roomState.currentTime = data.time;
+        roomState.lastUpdate = Date.now();
+        socket.to(roomId).emit('video-action', data);
+    });
+
+    // Принудительный запрос синхронизации от пользователя
+    socket.on('request-sync', () => {
+        if (roomState.source) {
+            let estimatedTime = roomState.currentTime;
+            if (roomState.isPlaying) {
+                estimatedTime += (Date.now() - roomState.lastUpdate) / 1000;
+            }
+            socket.emit('sync-state', {
+                source: roomState.source,
+                isPlaying: roomState.isPlaying,
+                time: estimatedTime
+            });
+        }
     });
 
     socket.on('chat-message', (msg) => {
-        io.to(currentRoom).emit('chat-message', msg);
+        io.to(roomId).emit('chat-message', msg);
     });
 
-    // Поддержание соединения активным
     socket.on('ping-keepalive', () => {});
 
-    // Обработка голосового чата
-    socket.on('voice-join', (roomId) => {
-        socket.to(roomId || currentRoom).emit('voice-join');
+    socket.on('voice-join', () => {
+        socket.to(roomId).emit('voice-join');
     });
 
     socket.on('voice-offer', (data) => {
-        socket.to(data.roomId || currentRoom).emit('voice-offer', data.offer);
+        socket.to(roomId).emit('voice-offer', data.offer);
     });
 
     socket.on('voice-answer', (data) => {
-        socket.to(data.roomId || currentRoom).emit('voice-answer', data.answer);
+        socket.to(roomId).emit('voice-answer', data.answer);
     });
 
     socket.on('voice-candidate', (data) => {
-        socket.to(data.roomId || currentRoom).emit('voice-candidate', data.candidate);
+        socket.to(roomId).emit('voice-candidate', data.candidate);
     });
 });
 
